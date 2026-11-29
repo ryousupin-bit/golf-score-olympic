@@ -897,6 +897,41 @@
     // オリンピック計算エンジン
     // ダイヤ5/金4/銀3/銅2/鉄1 + 4種揃い(+10 / ダイヤ代用+5) + 舐め-1 + カン + 舐めカン + ニアピン&キャリー
     // =========================================================================
+    function computeStraightSets(counts, diamondEnabled) {
+      let rem = [counts.gold || 0, counts.silver || 0, counts.bronze || 0, counts.iron || 0];
+      const pureSets = Math.min(...rem);
+      rem = rem.map(v => v - pureSets);
+
+      let wildSets = 0;
+      if (diamondEnabled) {
+        let remDia = counts.diamond || 0;
+        while (remDia > 0) {
+          const missing = rem.filter(v => v === 0).length;
+          if (missing >= 1 && missing <= 3 && remDia >= missing) {
+            wildSets += 1;
+            remDia -= missing;
+            rem = rem.map(v => (v > 0 ? v - 1 : 0));
+          } else {
+            break;
+          }
+        }
+      }
+      return {
+        pureSets,
+        wildSets,
+        totalSets: pureSets + wildSets,
+        bonus: pureSets * 10 + wildSets * 5
+      };
+    }
+
+    function isStraightReachForMedal(counts, medalKey, diamondEnabled) {
+      if (medalKey === 'diamond' && !diamondEnabled) return false;
+      const before = computeStraightSets(counts, diamondEnabled);
+      const next = { ...counts, [medalKey]: (counts[medalKey] || 0) + 1 };
+      const after = computeStraightSets(next, diamondEnabled);
+      return after.totalSets > before.totalSets || after.pureSets > before.pureSets;
+    }
+
     function calculateOlympic() {
       const variant = getVariant();
       const nPlayers = state.playerCount;
@@ -1005,29 +1040,10 @@
 
         // 金・銀・銅・鉄の4種揃いボーナス
         if (rules.completeBonusEnabled) {
-          let rem = [s.counts.gold, s.counts.silver, s.counts.bronze, s.counts.iron];
-          const pureSets = Math.min(...rem);
-          s.completePureSets = pureSets;
-          rem = rem.map(v => v - pureSets);
-
-          // 残りにダイヤをワイルドカードとして充当 (+5pt/セット)
-          let wildSets = 0;
-          if (rules.diamondEnabled) {
-            let remDia = s.counts.diamond;
-            while (remDia > 0) {
-              const missing = rem.filter(v => v === 0).length;
-              // 金銀銅鉄のうち1〜3種不足していて、残りダイヤで補える場合
-              if (missing >= 1 && missing <= 3 && remDia >= missing) {
-                wildSets += 1;
-                remDia -= missing;
-                rem = rem.map(v => (v > 0 ? v - 1 : 0));
-              } else {
-                break;
-              }
-            }
-          }
-          s.completeWildSets = wildSets;
-          s.completeBonusPoints = pureSets * 10 + wildSets * 5;
+          const st = computeStraightSets(s.counts, rules.diamondEnabled);
+          s.completePureSets = st.pureSets;
+          s.completeWildSets = st.wildSets;
+          s.completeBonusPoints = st.bonus;
         }
 
         const medalBase = s.basePoints.diamond + s.basePoints.gold + s.basePoints.silver + s.basePoints.bronze + s.basePoints.iron;
@@ -1299,7 +1315,12 @@
           const isMine = hData.medals[m.key] === pIdx;
           const isOther = hData.medals[m.key] !== null && !isMine;
           const count = stats[pIdx].counts[m.key];
-          const isReach = state.rules.kanEnabled && count > 0 && count % 4 === 3;
+          const isKanReach = state.rules.kanEnabled && count > 0 && count % 4 === 3;
+          const isStraightReach = state.rules.completeBonusEnabled && isStraightReachForMedal(stats[pIdx].counts, m.key, state.rules.diamondEnabled);
+          const isReach = isKanReach || isStraightReach;
+          const reachHints = [];
+          if (isKanReach) reachHints.push('次でカン!');
+          if (isStraightReach) reachHints.push('次でストレート!');
           return `
             <button onclick="toggleMedal(${hIdx}, '${m.key}', ${pIdx})" class="pill-chip px-1.5 sm:px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold border flex items-center gap-0.5 whitespace-nowrap ${
               isMine
@@ -1307,7 +1328,7 @@
                 : isOther
                   ? 'bg-transparent border-transparent text-[var(--muted-foreground)] opacity-35 hover:opacity-90 hover:border-[var(--border)]'
                   : 'bg-[var(--card)] border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-            }" title="${m.label} +${m.pts}pt${isReach ? ' (次でカン!)' : ''}">
+            }" title="${m.label} +${m.pts}pt${reachHints.length ? ` (${reachHints.join(' / ')})` : ''}">
               <span>${m.icon}${m.label}</span>
               ${isReach && !isMine ? '<span class="text-[9px]">🔥</span>' : ''}
             </button>
@@ -2560,7 +2581,136 @@
       render();
     };
 
+    let activeFireworksCleanup = null;
+
+    function launchStraightFireworks(playerName, isPure) {
+      if (activeFireworksCleanup) {
+        activeFireworksCleanup();
+        activeFireworksCleanup = null;
+      }
+
+      const overlay = document.createElement('div');
+      overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;pointer-events:none;overflow:hidden;';
+
+      const canvas = document.createElement('canvas');
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+      canvas.style.cssText = 'width:100%;height:100%;display:block;';
+      overlay.appendChild(canvas);
+
+      const avatarSrc = getPlayerAvatar(playerName);
+      const toast = document.createElement('div');
+      toast.style.cssText = 'position:fixed;top:max(20px, calc(env(safe-area-inset-top, 0px) + 18px));left:50%;transform:translateX(-50%) scale(0.9);opacity:0;transition:transform 0.28s cubic-bezier(0.2,0.9,0.2,1),opacity 0.28s ease;z-index:10000;pointer-events:none;';
+      toast.innerHTML = `
+        <div style="display:flex;align-items:center;gap:10px;padding:10px 16px;border-radius:9999px;background:linear-gradient(135deg,#0d3b29,#156445);color:#fff;border:1.5px solid rgba(236,208,143,0.75);box-shadow:0 12px 30px rgba(0,0,0,0.32);white-space:nowrap;">
+          <img src="${escapeHtml(avatarSrc)}" alt="${escapeHtml(playerName)}" style="width:36px;height:36px;border-radius:9999px;object-fit:cover;border:2px solid #ecd08f;" />
+          <div style="line-height:1.2;">
+            <div style="font-size:13px;font-weight:900;letter-spacing:0.03em;color:#fde68a;">🎆 ストレート達成！</div>
+            <div style="font-size:12px;font-weight:700;">${escapeHtml(playerName)} <span style="color:#6ee7b7;margin-left:4px;">${isPure ? '純正 +10pt' : 'ダイヤ代用 +5pt'}</span></div>
+          </div>
+        </div>
+      `;
+      overlay.appendChild(toast);
+      document.body.appendChild(overlay);
+
+      requestAnimationFrame(() => {
+        toast.style.opacity = '1';
+        toast.style.transform = 'translateX(-50%) scale(1)';
+      });
+
+      const ctx = canvas.getContext('2d');
+      ctx.scale(dpr, dpr);
+
+      const colors = ['#facc15', '#34d399', '#38bdf8', '#fb7185', '#fb923c', '#c084fc', '#fef08a', '#ffffff'];
+      const particles = [];
+
+      function spawnBurst(cx, cy, count) {
+        const baseColor = colors[Math.floor(Math.random() * colors.length)];
+        for (let i = 0; i < count; i++) {
+          const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.25;
+          const speed = 1.8 + Math.random() * 4.8;
+          particles.push({
+            x: cx,
+            y: cy,
+            vx: Math.cos(angle) * speed,
+            vy: Math.sin(angle) * speed - 0.8,
+            life: 1,
+            decay: 0.013 + Math.random() * 0.012,
+            size: 2.2 + Math.random() * 2.4,
+            color: Math.random() < 0.65 ? baseColor : colors[Math.floor(Math.random() * colors.length)]
+          });
+        }
+      }
+
+      const bursts = [
+        { t: 0, x: w * 0.5, y: h * 0.28, n: 46 },
+        { t: 220, x: w * 0.24, y: h * 0.36, n: 36 },
+        { t: 420, x: w * 0.76, y: h * 0.34, n: 36 },
+        { t: 700, x: w * 0.38, y: h * 0.24, n: 40 },
+        { t: 920, x: w * 0.64, y: h * 0.42, n: 40 },
+        { t: 1200, x: w * 0.5, y: h * 0.3, n: 50 }
+      ];
+      const timers = bursts.map(b => setTimeout(() => spawnBurst(b.x, b.y, b.n), b.t));
+
+      let rafId = null;
+      const startTime = performance.now();
+      const duration = 2700;
+
+      function tick(now) {
+        const elapsed = now - startTime;
+        ctx.clearRect(0, 0, w, h);
+
+        for (let i = particles.length - 1; i >= 0; i--) {
+          const p = particles[i];
+          p.vx *= 0.985;
+          p.vy = p.vy * 0.985 + 0.065;
+          p.x += p.vx;
+          p.y += p.vy;
+          p.life -= p.decay;
+          if (p.life <= 0) {
+            particles.splice(i, 1);
+            continue;
+          }
+          ctx.globalAlpha = Math.max(0, p.life);
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.size * (0.4 + p.life * 0.6), 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+
+        if (elapsed < duration || particles.length > 0) {
+          rafId = requestAnimationFrame(tick);
+        } else {
+          cleanup();
+        }
+      }
+
+      const fadeTimer = setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transform = 'translateX(-50%) scale(0.95)';
+      }, 2150);
+
+      function cleanup() {
+        timers.forEach(clearTimeout);
+        clearTimeout(fadeTimer);
+        if (rafId) cancelAnimationFrame(rafId);
+        if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+        if (activeFireworksCleanup === cleanup) activeFireworksCleanup = null;
+      }
+
+      activeFireworksCleanup = cleanup;
+      rafId = requestAnimationFrame(tick);
+    }
+
     window.toggleMedal = (hIdx, medalKey, pIdx) => {
+      const beforeStat = calculateOlympic().stats[pIdx];
+      const beforeTotal = beforeStat ? (beforeStat.completePureSets + beforeStat.completeWildSets) : 0;
+      const beforePure = beforeStat ? beforeStat.completePureSets : 0;
+
       const m = state.holes[hIdx].medals;
       if (m[medalKey] === pIdx) {
         m[medalKey] = null;
@@ -2573,6 +2723,15 @@
       }
       saveState();
       render();
+
+      if (state.rules.completeBonusEnabled) {
+        const afterStat = calculateOlympic().stats[pIdx];
+        const afterTotal = afterStat ? (afterStat.completePureSets + afterStat.completeWildSets) : 0;
+        const afterPure = afterStat ? afterStat.completePureSets : 0;
+        if (afterTotal > beforeTotal || afterPure > beforePure) {
+          launchStraightFireworks(state.players[pIdx], afterPure > beforePure);
+        }
+      }
     };
 
     window.toggleName = (hIdx, pIdx) => {
