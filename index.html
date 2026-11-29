@@ -184,6 +184,7 @@
     .medal-bronze { background: rgba(234, 88, 12, 0.13); color: #c2410c; border-color: rgba(234, 88, 12, 0.4); }
     .medal-iron { background: rgba(71, 85, 105, 0.14); color: #334155; border-color: rgba(71, 85, 105, 0.42); }
     .medal-name { background: rgba(239, 68, 68, 0.13); color: #dc2626; border-color: rgba(239, 68, 68, 0.42); }
+    .medal-shokatai { background: rgba(249, 115, 22, 0.16); color: #ea580c; border-color: rgba(249, 115, 22, 0.5); }
     .medal-np { background: rgba(16, 185, 129, 0.15); color: #059669; border-color: rgba(16, 185, 129, 0.45); }
 
     html.dark .score-birdie { color: #34d399; }
@@ -195,6 +196,7 @@
     html.dark .medal-bronze { color: #fdba74; }
     html.dark .medal-iron { color: #cbd5e1; }
     html.dark .medal-name { color: #fca5a5; }
+    html.dark .medal-shokatai { color: #fb923c; }
     html.dark .medal-np { color: #6ee7b7; }
   </style>
 </head>
@@ -592,8 +594,18 @@
         scores: [null, null, null, null],
         medals: { diamond: null, gold: null, silver: null, bronze: null, iron: null }, // playerIndex or null
         name: [false, false, false, false], // 舐め (-1) per player
+        shokatai: [false, false, false, false], // 消火隊 (消し: 獲得メダル1段階昇格) per player
         nearPin: null // null = 未確定, 'carry' = 該当なし(キャリーオーバー), 0..3 = playerIndex
       }));
+    }
+
+    function normalizeHoleData(h) {
+      return {
+        ...h,
+        medals: { diamond: null, gold: null, silver: null, bronze: null, iron: null, ...(h.medals || {}) },
+        name: Array.isArray(h.name) && h.name.length === 4 ? [...h.name] : [false, false, false, false],
+        shokatai: Array.isArray(h.shokatai) && h.shokatai.length === 4 ? [...h.shokatai] : [false, false, false, false]
+      };
     }
 
     const DOG_AVATAR_POOL = [
@@ -641,6 +653,7 @@
           diamondEnabled: true,       // ダイヤモンド 5点
           completeBonusEnabled: true, // 金銀銅鉄4種揃い +10点 (ダイヤワイルドカード代用 +5点)
           nameEnabled: true,          // 舐め -1点
+          shokataiEnabled: true,      // 消火隊 (消し: 獲得メダル1段階昇格)
           kanEnabled: true,           // カン (同じメダル4枚で2倍)
           nameKanEnabled: true,       // 舐めカン (舐め4枚で-4点追加)
           nearPinEnabled: true,       // ニアピン 3点
@@ -668,10 +681,7 @@
               ? parsed.registeredPlayers
               : [...DEFAULT_ROSTER]);
         const holes = Array.isArray(parsed.holes) && parsed.holes.length === 18
-          ? parsed.holes.map(h => ({
-              ...h,
-              medals: { diamond: null, gold: null, silver: null, bronze: null, iron: null, ...(h.medals || {}) }
-            }))
+          ? parsed.holes.map(normalizeHoleData)
           : def.holes;
         const roundHistory = Array.isArray(parsed.roundHistory) ? parsed.roundHistory : [];
         const playerAvatars = (parsed.playerAvatars && typeof parsed.playerAvatars === 'object') ? parsed.playerAvatars : {};
@@ -689,6 +699,7 @@
           h.scores.some(v => v !== null) ||
           Object.values(h.medals).some(v => v !== null) ||
           h.name.some(Boolean) ||
+          h.shokatai.some(Boolean) ||
           h.nearPin !== null
         );
         const roundStarted = typeof parsed.roundStarted === 'boolean' ? parsed.roundStarted : hasEdits;
@@ -924,6 +935,17 @@
       };
     }
 
+    function getPromotedMedalKey(medalKey, diamondEnabled) {
+      switch (medalKey) {
+        case 'iron': return 'bronze';
+        case 'bronze': return 'silver';
+        case 'silver': return 'gold';
+        case 'gold': return diamondEnabled ? 'diamond' : 'gold';
+        case 'diamond': return 'diamond';
+        default: return medalKey;
+      }
+    }
+
     function isStraightReachForMedal(counts, medalKey, diamondEnabled) {
       if (medalKey === 'diamond' && !diamondEnabled) return false;
       const before = computeStraightSets(counts, diamondEnabled);
@@ -1001,15 +1023,18 @@
         // 前半終了時に multiplier はループの次反復で 1 にリセットされる
       });
 
-      // 2. ホール毎のメダル & 舐め集計
+      // 2. ホール毎のメダル & 舐め集計 (消火隊達成時は1段階昇格・同一ホール同メダル重複許容)
       for (let i = 0; i < 18; i++) {
         const hData = state.holes[i];
         MEDAL_TYPES.forEach(m => {
           if (m.key === 'diamond' && !rules.diamondEnabled) return;
           const pIdx = hData.medals[m.key];
           if (typeof pIdx === 'number' && pIdx < nPlayers) {
-            stats[pIdx].counts[m.key] += 1;
-            stats[pIdx].basePoints[m.key] += m.pts;
+            const promoted = !!(rules.shokataiEnabled && hData.shokatai && hData.shokatai[pIdx]);
+            const effKey = promoted ? getPromotedMedalKey(m.key, rules.diamondEnabled) : m.key;
+            const effMedal = MEDAL_TYPES.find(t => t.key === effKey) || m;
+            stats[pIdx].counts[effKey] += 1;
+            stats[pIdx].basePoints[effKey] += effMedal.pts;
           }
         });
         if (rules.nameEnabled) {
@@ -1262,6 +1287,7 @@
         const hasActivity = d.scores.slice(0, nPlayers).some(v => v !== null)
           || Object.values(d.medals).some(v => v !== null)
           || d.name.slice(0, nPlayers).some(Boolean)
+          || (d.shokatai && d.shokatai.slice(0, nPlayers).some(Boolean))
           || d.nearPin !== null;
         const active = idx === hIdx;
         const isP3 = hm.p === 3;
@@ -1309,26 +1335,36 @@
         const pTotalPts = stats[pIdx].totalPoints;
         const rosterOptions = [...new Set([...state.registeredPlayers, state.players[pIdx]])];
 
+        const shokataiActive = !!(state.rules.shokataiEnabled && hData.shokatai && hData.shokatai[pIdx]);
+        const ownedMedal = MEDAL_TYPES.find(m =>
+          (m.key !== 'diamond' || state.rules.diamondEnabled) && hData.medals[m.key] === pIdx
+        ) || null;
+        const promotedOwnedKey = ownedMedal ? getPromotedMedalKey(ownedMedal.key, state.rules.diamondEnabled) : null;
+        const promotedOwnedMedal = promotedOwnedKey ? MEDAL_TYPES.find(t => t.key === promotedOwnedKey) : null;
+
         const medalBtns = MEDAL_TYPES
           .filter(m => m.key !== 'diamond' || state.rules.diamondEnabled)
           .map(m => {
           const isMine = hData.medals[m.key] === pIdx;
           const isOther = hData.medals[m.key] !== null && !isMine;
-          const count = stats[pIdx].counts[m.key];
+          const effKey = shokataiActive ? getPromotedMedalKey(m.key, state.rules.diamondEnabled) : m.key;
+          const effMedal = MEDAL_TYPES.find(t => t.key === effKey) || m;
+          const count = stats[pIdx].counts[effKey];
           const isKanReach = state.rules.kanEnabled && count > 0 && count % 4 === 3;
-          const isStraightReach = state.rules.completeBonusEnabled && isStraightReachForMedal(stats[pIdx].counts, m.key, state.rules.diamondEnabled);
+          const isStraightReach = state.rules.completeBonusEnabled && isStraightReachForMedal(stats[pIdx].counts, effKey, state.rules.diamondEnabled);
           const isReach = isKanReach || isStraightReach;
           const reachHints = [];
           if (isKanReach) reachHints.push('次でカン!');
           if (isStraightReach) reachHints.push('次でストレート!');
+          const promoTitle = (shokataiActive && effKey !== m.key) ? ` → 昇格:${effMedal.label}+${effMedal.pts}pt` : '';
           return `
-            <button onclick="toggleMedal(${hIdx}, '${m.key}', ${pIdx})" class="pill-chip px-1.5 sm:px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold border flex items-center gap-0.5 whitespace-nowrap ${
+            <button onclick="toggleMedal(${hIdx}, '${m.key}', ${pIdx})" class="pill-chip px-1 sm:px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold border flex items-center gap-0.5 whitespace-nowrap ${
               isMine
                 ? `${m.cls} shadow-sm`
                 : isOther
                   ? 'bg-transparent border-transparent text-[var(--muted-foreground)] opacity-35 hover:opacity-90 hover:border-[var(--border)]'
                   : 'bg-[var(--card)] border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-            }" title="${m.label} +${m.pts}pt${reachHints.length ? ` (${reachHints.join(' / ')})` : ''}">
+            }" title="${m.label} +${m.pts}pt${promoTitle}${reachHints.length ? ` (${reachHints.join(' / ')})` : ''}">
               <span>${m.icon}${m.label}</span>
               ${isReach && !isMine ? '<span class="text-[9px]">🔥</span>' : ''}
             </button>
@@ -1339,7 +1375,7 @@
         const nameCount = stats[pIdx].counts.name;
         const nameReach = state.rules.nameKanEnabled && nameCount > 0 && nameCount % 4 === 3;
         const nameBtn = state.rules.nameEnabled ? `
-          <button onclick="toggleName(${hIdx}, ${pIdx})" class="pill-chip px-1.5 sm:px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold border flex items-center gap-0.5 whitespace-nowrap ${
+          <button onclick="toggleName(${hIdx}, ${pIdx})" class="pill-chip px-1 sm:px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold border flex items-center gap-0.5 whitespace-nowrap ${
             nameActive
               ? 'medal-name shadow-sm'
               : 'bg-[var(--card)] border-[var(--border)] text-[var(--muted-foreground)] hover:text-red-500 hover:border-red-400/50'
@@ -1349,11 +1385,40 @@
           </button>
         ` : '';
 
+        let shokataiReach = false;
+        if (state.rules.shokataiEnabled && !shokataiActive && ownedMedal && promotedOwnedKey && promotedOwnedKey !== ownedMedal.key) {
+          const curCounts = stats[pIdx].counts;
+          const swappedCounts = {
+            ...curCounts,
+            [ownedMedal.key]: Math.max(0, (curCounts[ownedMedal.key] || 0) - 1),
+            [promotedOwnedKey]: (curCounts[promotedOwnedKey] || 0) + 1
+          };
+          const kanOnPromo = state.rules.kanEnabled && swappedCounts[promotedOwnedKey] > 0 && swappedCounts[promotedOwnedKey] % 4 === 0;
+          const beforeSt = computeStraightSets(curCounts, state.rules.diamondEnabled);
+          const afterSt = computeStraightSets(swappedCounts, state.rules.diamondEnabled);
+          const straightOnPromo = state.rules.completeBonusEnabled && (afterSt.totalSets > beforeSt.totalSets || afterSt.pureSets > beforeSt.pureSets);
+          shokataiReach = kanOnPromo || straightOnPromo;
+        }
+        const shokataiPromoBadge = (shokataiActive && ownedMedal && promotedOwnedMedal && promotedOwnedMedal.key !== ownedMedal.key)
+          ? `<span class="text-[9px] leading-none">↑${promotedOwnedMedal.icon}</span>`
+          : '';
+        const shokataiBtn = state.rules.shokataiEnabled ? `
+          <button onclick="toggleShokatai(${hIdx}, ${pIdx})" class="pill-chip px-1 sm:px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold border flex items-center gap-0.5 whitespace-nowrap ${
+            shokataiActive
+              ? 'medal-shokatai shadow-sm'
+              : 'bg-[var(--card)] border-[var(--border)] text-[var(--muted-foreground)] hover:text-orange-600 hover:border-orange-400/60'
+          }" title="消火隊 (獲得メダルを1段階昇格${shokataiActive && ownedMedal && promotedOwnedMedal && promotedOwnedMedal.key !== ownedMedal.key ? `: ${ownedMedal.label}→${promotedOwnedMedal.label}` : ''})">
+            <span>🧯消し</span>
+            ${shokataiPromoBadge}
+            ${shokataiReach ? '<span class="text-[9px]">🔥</span>' : ''}
+          </button>
+        ` : '';
+
         const npNone = hData.nearPin === null || hData.nearPin === 'carry';
         const npMine = hData.nearPin === pIdx;
         const npOther = typeof hData.nearPin === 'number' && !npMine;
         const nearPinBtn = (isPar3 && state.rules.nearPinEnabled) ? `
-          <button onclick="setNearPin(${hIdx}, ${pIdx})" class="pill-chip px-1.5 sm:px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold border flex items-center gap-0.5 whitespace-nowrap ${
+          <button onclick="setNearPin(${hIdx}, ${pIdx})" class="pill-chip px-1 sm:px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold border flex items-center gap-0.5 whitespace-nowrap ${
             npMine
               ? 'medal-np shadow-sm'
               : npOther
@@ -1399,9 +1464,10 @@
             </div>
 
             <!-- 下段: オリンピックピル1行 -->
-            <div class="flex flex-wrap items-center gap-[3px] sm:gap-1 pt-1.5 border-t border-[var(--border)]">
+            <div class="flex flex-wrap items-center gap-[2px] sm:gap-1 pt-1.5 border-t border-[var(--border)]">
               ${medalBtns}
               ${nameBtn}
+              ${shokataiBtn}
               ${nearPinBtn}
             </div>
           </div>
@@ -1536,9 +1602,18 @@
                       halfSum += sc;
                       const cls = getScoreClass(sc, hm.p);
 
-                      // メダル/舐め/ニアピンアイコン
+                      // メダル/舐め/消火隊/ニアピンアイコン
                       const badges = [];
-                      MEDAL_TYPES.forEach(m => { if (d.medals[m.key] === pIdx) badges.push(m.icon); });
+                      const isShokatai = !!(state.rules.shokataiEnabled && d.shokatai && d.shokatai[pIdx]);
+                      MEDAL_TYPES.forEach(m => {
+                        if (m.key === 'diamond' && !state.rules.diamondEnabled) return;
+                        if (d.medals[m.key] === pIdx) {
+                          const effKey = isShokatai ? getPromotedMedalKey(m.key, state.rules.diamondEnabled) : m.key;
+                          const effMedal = MEDAL_TYPES.find(t => t.key === effKey) || m;
+                          badges.push(effMedal.icon);
+                        }
+                      });
+                      if (isShokatai) badges.push('🧯');
                       if (state.rules.nameEnabled && d.name[pIdx]) badges.push('👅');
                       if (hm.p === 3 && state.rules.nearPinEnabled && d.nearPin === pIdx) badges.push('🎯');
 
@@ -1978,6 +2053,7 @@
               ['diamondEnabled', 'ダイヤモンド (+5pt)'],
               ['completeBonusEnabled', '4種揃い (純正+10 / ダイヤ代用+5)'],
               ['nameEnabled', '舐め (-1pt)'],
+              ['shokataiEnabled', '消火隊 (消し: 獲得メダルを1段階昇格)'],
               ['kanEnabled', 'カン (同メダル4枚で2倍)'],
               ['nameKanEnabled', '舐めカン (舐め4枚で-4pt追加)'],
               ['nearPinEnabled', 'ニアピン (Par3 +3pt)'],
@@ -2007,6 +2083,7 @@
         h.scores.some(v => v !== null) ||
         Object.values(h.medals).some(v => v !== null) ||
         h.name.some(Boolean) ||
+        (h.shokatai && h.shokatai.some(Boolean)) ||
         h.nearPin !== null
       );
     }
@@ -2532,7 +2609,7 @@
       state.playerCount = rec.snapshot.playerCount || 4;
       state.players = [...rec.snapshot.players];
       state.players[0] = SELF_NAME;
-      state.holes = JSON.parse(JSON.stringify(rec.snapshot.holes));
+      state.holes = JSON.parse(JSON.stringify(rec.snapshot.holes)).map(normalizeHoleData);
       state.roundStarted = true;
       state.activeTab = 'card';
       saveState();
@@ -2738,6 +2815,28 @@
       state.holes[hIdx].name[pIdx] = !state.holes[hIdx].name[pIdx];
       saveState();
       render();
+    };
+
+    window.toggleShokatai = (hIdx, pIdx) => {
+      const beforeStat = calculateOlympic().stats[pIdx];
+      const beforeTotal = beforeStat ? (beforeStat.completePureSets + beforeStat.completeWildSets) : 0;
+      const beforePure = beforeStat ? beforeStat.completePureSets : 0;
+
+      if (!Array.isArray(state.holes[hIdx].shokatai)) {
+        state.holes[hIdx].shokatai = [false, false, false, false];
+      }
+      state.holes[hIdx].shokatai[pIdx] = !state.holes[hIdx].shokatai[pIdx];
+      saveState();
+      render();
+
+      if (state.rules.completeBonusEnabled) {
+        const afterStat = calculateOlympic().stats[pIdx];
+        const afterTotal = afterStat ? (afterStat.completePureSets + afterStat.completeWildSets) : 0;
+        const afterPure = afterStat ? afterStat.completePureSets : 0;
+        if (afterTotal > beforeTotal || afterPure > beforePure) {
+          launchStraightFireworks(state.players[pIdx], afterPure > beforePure);
+        }
+      }
     };
 
     window.setNearPin = (hIdx, val) => {
